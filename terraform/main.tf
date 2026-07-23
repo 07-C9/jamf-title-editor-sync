@@ -360,8 +360,8 @@ resource "aws_cloudwatch_metric_alarm" "minimum_version_changed" {
   comparison_operator = "GreaterThanThreshold"
   treat_missing_data  = "ignore"
 
-  alarm_actions = [aws_sns_topic.alerts.arn]
-  ok_actions    = [aws_sns_topic.alerts.arn]
+  # No SNS actions: the sync Lambda emails the app, live value and recorded
+  # value directly. This alarm stays only as the console state signal.
 }
 
 resource "aws_cloudwatch_metric_alarm" "version_regression_blocked" {
@@ -376,8 +376,8 @@ resource "aws_cloudwatch_metric_alarm" "version_regression_blocked" {
   comparison_operator = "GreaterThanThreshold"
   treat_missing_data  = "ignore"
 
-  alarm_actions = [aws_sns_topic.alerts.arn]
-  ok_actions    = [aws_sns_topic.alerts.arn]
+  # No SNS actions: the sync Lambda emails the app and both versions directly.
+  # This alarm stays only as the console state signal and dashboard source.
 }
 
 resource "aws_cloudwatch_metric_alarm" "download_url_failures" {
