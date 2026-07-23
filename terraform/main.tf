@@ -350,7 +350,7 @@ resource "aws_cloudwatch_metric_alarm" "jamfpro_definition_lag" {
 
 resource "aws_cloudwatch_metric_alarm" "minimum_version_changed" {
   alarm_name          = "${var.project_name}-minimum-version-changed"
-  alarm_description   = "A vendor changed the lowest version it will still accept, and the live value no longer matches the one recorded in lambda/apps.json. Nothing on any Mac changed: what changed is whether machines behind the newest release are merely out of date or now refused outright. For DRC INSIGHT the number comes from WIDA's public sb-versions feed, and a raised floor means students on an older build cannot start an ACCESS test. Patch reporting cannot show this, because it only ever compares against the newest release. Confirm the new number, make sure the required version is deployed ahead of the testing window, then update the 'known' value in lambda/apps.json and redeploy to acknowledge it. The sync Lambda's 'Vendor minimum version changed' log lines name the app, the live value and the recorded value. Missing data holds the current state rather than clearing it, because the metric is only published when the check actually answered."
+  alarm_description   = "A vendor's lowest still-accepted version no longer matches the 'known' value in lambda/apps.json; nothing on any Mac changed, the acceptance floor moved. The sync Lambda emails the app, the live value and the recorded value (subject: 'vendor minimum version changed'). For DRC INSIGHT a raised floor can stop older builds starting an ACCESS test: confirm the number, deploy the required version before the testing window, then update 'known' in apps.json and redeploy to acknowledge."
   namespace           = "JamfPatchSync"
   metric_name         = "MinimumVersionChanged"
   statistic           = "Maximum"
@@ -366,7 +366,7 @@ resource "aws_cloudwatch_metric_alarm" "minimum_version_changed" {
 
 resource "aws_cloudwatch_metric_alarm" "version_regression_blocked" {
   alarm_name          = "${var.project_name}-version-regression-blocked"
-  alarm_description   = "A vendor served a version older than the one Title Editor already holds, and the Lambda refused to write it. Left unblocked this would set a lower current version that Jamf Pro ingests, pointing patch reporting backwards. The definition was NOT changed; it still holds the higher version. This is usually the vendor's feed briefly serving a stale build (GitHub /releases/latest returns the most recently created release, not the highest; Chrome's fraction=1 can re-serve an older stable), which self-resolves on the next run. If the vendor genuinely pulled a build and you want to follow it down, lower currentVersion in Title Editor by hand. The sync Lambda's 'refusing to downgrade' log lines name the app, the served version and the held version. Missing data holds state rather than clearing it, because the metric is only published on a completed run."
+  alarm_description   = "A vendor served a version older than Title Editor holds; the Lambda refused the write, so the definition is unchanged. The sync Lambda emails the affected app and both versions (subject: 'version downgrade refused'); read that email or the 'refusing to downgrade' log lines. Usually a stale vendor build that self-resolves next run; to follow a genuine pullback down, lower currentVersion in Title Editor by hand."
   namespace           = "JamfPatchSync"
   metric_name         = "VersionRegressionBlocked"
   statistic           = "Maximum"

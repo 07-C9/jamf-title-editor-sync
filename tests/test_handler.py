@@ -1311,6 +1311,32 @@ class TestBuildFailureAlert(unittest.TestCase):
         self.assertIn("Title Editor auth", body)
         self.assertNotIn("App syncs", body)
 
+    def test_regression_only_run_is_not_labeled_failed(self):
+        handler = _reload_handler()
+        results = [
+            {"app": "Google Chrome", "status": "current", "version": "150.0.7871.115"},
+            {"app": "GMetrix SMSe", "status": "regression_blocked", "from": "2.1.0", "blocked": "2.0.5"},
+        ]
+        subject, body = handler._build_failure_alert(results, [], [], "req-reg")
+        self.assertNotIn("FAILED", subject)
+        self.assertIn("GMetrix SMSe", subject)
+        self.assertIn("GMetrix SMSe: kept 2.1.0, refused 2.0.5", body)
+        self.assertNotIn("run failed", body)
+        self.assertNotIn("Failed:", body)
+
+    def test_minimum_change_only_run_is_not_labeled_failed(self):
+        handler = _reload_handler()
+        detail = "DRC INSIGHT: vendor minimum accepted version is now 2.3 (apps.json records 2.2)"
+        results = [
+            {"app": "Google Chrome", "status": "current", "version": "150.0.7871.115"},
+            {"check": "minimum_version", "status": "changed", "detail": detail},
+        ]
+        subject, body = handler._build_failure_alert(results, [], [], "req-min")
+        self.assertNotIn("FAILED", subject)
+        self.assertIn("minimum", subject.lower())
+        self.assertIn(detail, body)
+        self.assertNotIn("Failed:", body)
+
 
 class TestFailureAlertPublish(unittest.TestCase):
 
@@ -1415,6 +1441,23 @@ class TestFailureAlertPublish(unittest.TestCase):
         self.assertIn("/v2/auth/tokens", kwargs["Message"])
         self.assertIn("503", kwargs["Message"])
         self.assertIn("req-auth-7", kwargs["Message"])
+
+    def test_blocked_downgrade_publishes_detail_and_returns_200(self):
+        token_resp = _make_response({"token": "test-bearer-token"})
+        older = _make_response({"releases": [{"version": "149.0.7827.54", "fraction": 1}]})
+        title_resp = _make_response({"currentVersion": "150.0.7871.115", "enabled": True, "patches": []})
+        ctx_obj = types.SimpleNamespace(aws_request_id="req-regress-1")
+        with patch("handler.urllib.request.urlopen", side_effect=[token_resp, older, title_resp]):
+            with patch("handler.boto3.client", side_effect=self._boto_router()):
+                result = self.handler.lambda_handler({}, ctx_obj)
+
+        self.assertEqual(result["statusCode"], 200)
+        self.mock_sns.publish.assert_called_once()
+        kwargs = self.mock_sns.publish.call_args.kwargs
+        self.assertNotIn("FAILED", kwargs["Subject"])
+        self.assertIn("Google Chrome", kwargs["Subject"])
+        self.assertIn("kept 150.0.7871.115, refused 149.0.7827.54", kwargs["Message"])
+        self.assertIn("req-regress-1", kwargs["Message"])
 
 
 JAMF_PRO_V2_CONFIGS = [
@@ -2153,13 +2196,15 @@ class TestLambdaHandlerMinimumVersionIntegration(unittest.TestCase):
         self.assertIn("connection refused", body)
         self.assertEqual(self._changed_metric_values(), [])
 
-    def test_shortfall_only_run_sends_no_email(self):
+    def test_changed_floor_sends_a_detail_email(self):
         os.environ["ALERT_TOPIC_ARN"] = "arn:aws:sns:us-west-2:111122223333:test-alerts"
         self.addCleanup(os.environ.pop, "ALERT_TOPIC_ARN", None)
         self._run(_make_response(
             {"SecureClientVersion.Mac": {"minimumVersion": "17.0.0", "updateFile": ""}}
         ))
-        self.mock_sns.publish.assert_not_called()
+        self.mock_sns.publish.assert_called_once()
+        msg = self.mock_sns.publish.call_args.kwargs["Message"]
+        self.assertIn("vendor minimum accepted version is now 17.0.0", msg)
 
 
 class TestTransientClassification(unittest.TestCase):
@@ -2712,10 +2757,12 @@ class TestVersionDowngradeGuard(unittest.TestCase):
         self.assertEqual(entry["from"], "150.0.7871.190")
         self.assertEqual(entry["blocked"], "149.0.7827.54")
 
-    def test_downgrade_emits_the_metric_but_no_email_on_its_own(self):
+    def test_downgrade_emits_the_metric_and_a_detail_email(self):
         self._run("149.0.7827.54", "150.0.7871.190")
         self.assertEqual(self._metric("VersionRegressionBlocked"), [1])
-        self.mock_sns.publish.assert_not_called()
+        self.mock_sns.publish.assert_called_once()
+        msg = self.mock_sns.publish.call_args.kwargs["Message"]
+        self.assertIn("kept 150.0.7871.190, refused 149.0.7827.54", msg)
 
     def test_a_real_upgrade_is_still_written_normally(self):
         result, urlopen = self._run("150.0.7871.190", "149.0.7827.54")

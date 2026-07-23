@@ -555,35 +555,55 @@ def _build_failure_alert(results, failures, download_failures, request_id):
     region = os.environ.get("AWS_REGION", "us-west-2")
     log_group = os.environ.get("AWS_LAMBDA_LOG_GROUP_NAME", f"/aws/lambda/{function_name}")
 
-    subject = f"{function_name} FAILED: {', '.join(failures) or 'download URL checks'}"
+    changed = [r for r in results if r.get("status") == "changed"]
+    blocked = [r for r in results if r.get("status") == "regression_blocked"]
+    failed_results = [r for r in results if r.get("status") == "failed"]
+    failed = bool(failures or download_failures)
+
+    if failed:
+        subject = f"{function_name} FAILED: {', '.join(failures) or 'download URL checks'}"
+    elif blocked:
+        apps = ", ".join(r["app"] for r in blocked)
+        subject = f"{function_name}: version downgrade refused - {apps}"
+    else:
+        subject = f"{function_name}: vendor minimum version changed"
     if len(subject) > 100:
         subject = subject[:97] + "..."
 
-    changed = [r for r in results if r.get("status") == "changed"]
-    blocked = [r for r in results if r.get("status") == "regression_blocked"]
-    extra = ["'Failed'"]
-    if changed:
-        extra.append("'Vendor minimum version changed'")
-    if blocked:
-        extra.append("'Version downgrade refused'")
-    if len(extra) > 1:
-        intro = f"{function_name} run failed. Items under {' and '.join(extra)} need attention."
-    else:
-        intro = f"{function_name} run failed. Only the items under 'Failed' need attention."
-    lines = [intro, ""]
-    lines.append("Failed:")
-    for r in results:
-        if r.get("status") != "failed":
-            continue
-        if "app" in r:
-            lines.append(f"  - {r['app']}: {r['error']}")
+    if failed:
+        attention = ["'Failed'"]
+        if changed:
+            attention.append("'Vendor minimum version changed'")
+        if blocked:
+            attention.append("'Version downgrade refused'")
+        if len(attention) > 1:
+            intro = f"{function_name} run failed. Items under {' and '.join(attention)} need attention."
         else:
-            lines.append(f"  - {r['detail']}")
-            if r.get("check") == "jamfpro_drift":
-                lines.append(
-                    "    (post-sync check that Jamf Pro is ingesting Title Editor"
-                    " definitions; not an app sync, the app sync results are below)"
-                )
+            intro = f"{function_name} run failed. Only the items under 'Failed' need attention."
+    else:
+        attention = []
+        if blocked:
+            attention.append("'Version downgrade refused'")
+        if changed:
+            attention.append("'Vendor minimum version changed'")
+        intro = (
+            f"{function_name} run completed; no writes failed. "
+            f"Items under {' and '.join(attention)} need your attention."
+        )
+
+    lines = [intro, ""]
+    if failed_results:
+        lines.append("Failed:")
+        for r in failed_results:
+            if "app" in r:
+                lines.append(f"  - {r['app']}: {r['error']}")
+            else:
+                lines.append(f"  - {r['detail']}")
+                if r.get("check") == "jamfpro_drift":
+                    lines.append(
+                        "    (post-sync check that Jamf Pro is ingesting Title Editor"
+                        " definitions; not an app sync, the app sync results are below)"
+                    )
     if changed:
         lines.append("")
         lines.append("Vendor minimum version changed (nothing on disk changed; the bar moved):")
@@ -737,11 +757,13 @@ def lambda_handler(event, context):
         # a failed check would clear a standing alarm with a number nobody measured.
         _publish_metric("MinimumVersionChanged", len(changes))
 
-    if failures or download_failures:
+    if regressions or changes or failures or download_failures:
         _publish_failure_alert(
             results, failures, download_failures,
             getattr(context, "aws_request_id", "unknown"),
         )
+
+    if failures or download_failures:
         raise RuntimeError(
             f"Version sync failed for: {', '.join(failures) or 'none'}; "
             f"download checks failed: {'; '.join(download_failures) or 'none'}"
