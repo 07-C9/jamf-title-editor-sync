@@ -1242,6 +1242,66 @@ class TestDymoConnectPatchBody(unittest.TestCase):
         self.assertEqual(json.dumps(app_config["patch_template"]), original)
 
 
+class TestFetchVersionPlaud(unittest.TestCase):
+
+    def _plaud_config(self, handler):
+        return next(a for a in handler.APPS if a["name"] == "Plaud")
+
+    def test_valid_version_from_latest_mac_yml(self):
+        handler = _reload_handler()
+        app_config = self._plaud_config(handler)
+        feed = (
+            "version: 1.3.6\n"
+            "files:\n"
+            "  - url: Plaud-1.3.6-arm64-mac.zip\n"
+            "    sha512: LARd6ExzyvQqPKPFcpW7p865VPR6Rdxb14vlvW+P5xjP4fN92orASPuGZopMyCJCq5k6ruRYYAMOYCnFV84XsA==\n"
+            "    size: 134072572\n"
+            "  - url: Plaud-1.3.6-arm64.dmg\n"
+            "    sha512: YEZ+UxG6U7cYKDSm6159dC5cKHasHbDRVhWvs/blF0ejqJJu8olF3Umnxwspzi+m0d2FZ1wOXzLg4grszuUDlQ==\n"
+            "    size: 139134015\n"
+            "path: Plaud-1.3.6-arm64-mac.zip\n"
+            "releaseDate: '2026-07-17T08:41:12.512Z'\n"
+        )
+        with patch("handler.urllib.request.urlopen", return_value=_make_response(feed, raw=True)):
+            version = handler._fetch_latest_version(app_config)
+            self.assertEqual(version, "1.3.6")
+
+    def test_feed_no_version_raises(self):
+        handler = _reload_handler()
+        app_config = self._plaud_config(handler)
+        feed = "files:\n  - url: Plaud-1.3.6-arm64.dmg\n"
+        with patch("handler.urllib.request.urlopen", return_value=_make_response(feed, raw=True)):
+            with self.assertRaises(ValueError) as ctx:
+                handler._fetch_latest_version(app_config)
+            self.assertIn("No version found", str(ctx.exception))
+
+
+class TestPlaudPatchBody(unittest.TestCase):
+
+    def _plaud_config(self, handler):
+        return next(a for a in handler.APPS if a["name"] == "Plaud")
+
+    def test_plaud_version_substitution(self):
+        handler = _reload_handler()
+        app_config = self._plaud_config(handler)
+        body = handler._build_patch_body("1.3.6", app_config)
+        self.assertEqual(body["version"], "1.3.6")
+        self.assertEqual(body["components"][0]["version"], "1.3.6")
+        criteria = body["components"][0]["criteria"]
+        criteria_values = [c["value"] for c in criteria]
+        self.assertIn("1.3.6", criteria_values)
+        self.assertIn("ai.plaud.desktop.plaud", criteria_values)
+        self.assertEqual({c["type"] for c in criteria}, {"recon"})
+        self.assertIn("releaseDate", body)
+
+    def test_plaud_template_not_mutated(self):
+        handler = _reload_handler()
+        app_config = self._plaud_config(handler)
+        original = json.dumps(app_config["patch_template"])
+        handler._build_patch_body("1.3.6", app_config)
+        self.assertEqual(json.dumps(app_config["patch_template"]), original)
+
+
 class TestBuildFailureAlert(unittest.TestCase):
 
     def test_subject_and_body_carry_failure_detail(self):
@@ -2440,6 +2500,7 @@ class TestAppsJsonIntegrity(unittest.TestCase):
         "utiluti": "github_releases",
         "DYMO Connect": "html_scrape",
         "DRC INSIGHT": "html_scrape",
+        "Plaud": "electron_updater_feed",
     }
 
     def test_every_app_uses_the_expected_source_type(self):
@@ -2483,6 +2544,25 @@ class TestAppsJsonIntegrity(unittest.TestCase):
         self.assertEqual(drc["patch_template"]["minimumOperatingSystem"], "14.6")
         self.assertEqual(drc["patch_template"]["capabilities"][0]["value"], "14.6")
         self.assertEqual(drc["version_pattern"], r"^\d+\.\d+\.\d+$")
+
+    def test_plaud_pins_its_identity(self):
+        """Bundle ID and OS floor verified on the signed 1.3.6 DMG (Team ID
+        83GA966S9H); the feed is the app's own electron-updater channel."""
+        handler = _reload_handler()
+        plaud = next(a for a in handler.APPS if a["name"] == "Plaud")
+        self.assertEqual(
+            plaud["version_source"]["url"],
+            "https://client-download.plaud.ai/desktop/v1/latest-mac.yml",
+        )
+        self.assertEqual(plaud["patch_template"]["minimumOperatingSystem"], "11.0")
+        self.assertEqual(plaud["patch_template"]["capabilities"][0]["value"], "11.0")
+        self.assertEqual(plaud["version_pattern"], r"^\d+\.\d+\.\d+$")
+        requirement_values = [
+            c["value"]
+            for component in plaud["patch_template"]["components"]
+            for c in component["criteria"]
+        ]
+        self.assertIn("ai.plaud.desktop.plaud", requirement_values)
 
     def test_drc_insight_records_the_wida_floor_we_have_acknowledged(self):
         """Pinned as a literal so the floor-change tests cannot pass by reading

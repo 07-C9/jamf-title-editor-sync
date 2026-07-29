@@ -435,5 +435,50 @@
         }
       ]
     }
+  },
+  {
+    "name": "Plaud",
+    "enabled": true,
+    "title_id_env_var": "TITLE_EDITOR_PLAUD_TITLE_ID",
+    "version_source": {
+      "type": "electron_updater_feed",
+      "url": "https://client-download.plaud.ai/desktop/v1/latest-mac.yml"
+    },
+    "version_pattern": "^\\d+\\.\\d+\\.\\d+$",
+    "patch_template": {
+      "enabled": true,
+      "standalone": true,
+      "reboot": false,
+      "minimumOperatingSystem": "11.0",
+      "killApps": [],
+      "components": [
+        {
+          "name": "Plaud",
+          "version": "{version}",
+          "criteria": [
+            {
+              "name": "Application Bundle ID",
+              "operator": "is",
+              "value": "ai.plaud.desktop.plaud",
+              "type": "recon"
+            },
+            {
+              "name": "Application Version",
+              "operator": "is",
+              "value": "{version}",
+              "type": "recon"
+            }
+          ]
+        }
+      ],
+      "capabilities": [
+        {
+          "name": "Operating System Version",
+          "operator": "greater than",
+          "value": "11.0",
+          "type": "recon"
+        }
+      ]
+    }
   }
 ]
