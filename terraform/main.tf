@@ -176,6 +176,7 @@ resource "aws_lambda_function" "patch_sync" {
       TITLE_EDITOR_DYMO_CONNECT_TITLE_ID            = var.title_editor_dymo_connect_title_id
       TITLE_EDITOR_DRC_INSIGHT_TITLE_ID             = var.title_editor_drc_insight_title_id
       TITLE_EDITOR_PLAUD_TITLE_ID                   = var.title_editor_plaud_title_id
+      TITLE_EDITOR_ORCASLICER_TITLE_ID              = var.title_editor_orcaslicer_title_id
       SSM_USERNAME_PATH                             = aws_ssm_parameter.te_username.name
       SSM_PASSWORD_PATH                             = aws_ssm_parameter.te_password.name
       ALERT_TOPIC_ARN                               = aws_sns_topic.alerts.arn

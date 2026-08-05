@@ -61,6 +61,11 @@ variable "title_editor_plaud_title_id" {
   type        = string
 }
 
+variable "title_editor_orcaslicer_title_id" {
+  description = "Numeric ID of the OrcaSlicer software title in Title Editor"
+  type        = string
+}
+
 variable "alert_email" {
   description = "Email address for failure notifications"
   type        = string

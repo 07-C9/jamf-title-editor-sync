@@ -1302,6 +1302,67 @@ class TestPlaudPatchBody(unittest.TestCase):
         self.assertEqual(json.dumps(app_config["patch_template"]), original)
 
 
+class TestFetchVersionOrcaSlicer(unittest.TestCase):
+
+    def _orcaslicer_config(self, handler):
+        return next(a for a in handler.APPS if a["name"] == "OrcaSlicer")
+
+    def test_stable_tag_version(self):
+        handler = _reload_handler()
+        app_config = self._orcaslicer_config(handler)
+        api_response = {"tag_name": "v2.4.2", "name": "OrcaSlicer v2.4.2 Official Release"}
+        with patch("handler.urllib.request.urlopen", return_value=_make_response(api_response)):
+            version = handler._fetch_latest_version(app_config)
+            self.assertEqual(version, "2.4.2")
+
+    def test_nightly_builds_tag_rejected_by_pattern(self):
+        """The repo keeps a rolling 'nightly-builds' release marked prerelease;
+        if that flag were ever unchecked, /releases/latest would serve it and
+        the version pattern must refuse it loudly."""
+        handler = _reload_handler()
+        app_config = self._orcaslicer_config(handler)
+        api_response = {"tag_name": "nightly-builds"}
+        with patch("handler.urllib.request.urlopen", return_value=_make_response(api_response)):
+            with self.assertRaises(ValueError) as ctx:
+                handler._fetch_latest_version(app_config)
+            self.assertIn("does not match", str(ctx.exception))
+
+    def test_prerelease_suffix_tag_rejected_by_pattern(self):
+        handler = _reload_handler()
+        app_config = self._orcaslicer_config(handler)
+        api_response = {"tag_name": "v2.5.0-beta"}
+        with patch("handler.urllib.request.urlopen", return_value=_make_response(api_response)):
+            with self.assertRaises(ValueError) as ctx:
+                handler._fetch_latest_version(app_config)
+            self.assertIn("does not match", str(ctx.exception))
+
+
+class TestOrcaSlicerPatchBody(unittest.TestCase):
+
+    def _orcaslicer_config(self, handler):
+        return next(a for a in handler.APPS if a["name"] == "OrcaSlicer")
+
+    def test_orcaslicer_version_substitution(self):
+        handler = _reload_handler()
+        app_config = self._orcaslicer_config(handler)
+        body = handler._build_patch_body("2.4.2", app_config)
+        self.assertEqual(body["version"], "2.4.2")
+        self.assertEqual(body["components"][0]["version"], "2.4.2")
+        criteria = body["components"][0]["criteria"]
+        criteria_values = [c["value"] for c in criteria]
+        self.assertIn("2.4.2", criteria_values)
+        self.assertIn("com.orcaslicer.OrcaSlicer", criteria_values)
+        self.assertEqual({c["type"] for c in criteria}, {"recon"})
+        self.assertIn("releaseDate", body)
+
+    def test_orcaslicer_template_not_mutated(self):
+        handler = _reload_handler()
+        app_config = self._orcaslicer_config(handler)
+        original = json.dumps(app_config["patch_template"])
+        handler._build_patch_body("2.4.2", app_config)
+        self.assertEqual(json.dumps(app_config["patch_template"]), original)
+
+
 class TestBuildFailureAlert(unittest.TestCase):
 
     def test_subject_and_body_carry_failure_detail(self):
@@ -2501,6 +2562,7 @@ class TestAppsJsonIntegrity(unittest.TestCase):
         "DYMO Connect": "html_scrape",
         "DRC INSIGHT": "html_scrape",
         "Plaud": "electron_updater_feed",
+        "OrcaSlicer": "github_releases",
     }
 
     def test_every_app_uses_the_expected_source_type(self):
@@ -2563,6 +2625,29 @@ class TestAppsJsonIntegrity(unittest.TestCase):
             for c in component["criteria"]
         ]
         self.assertIn("ai.plaud.desktop.plaud", requirement_values)
+
+    def test_orcaslicer_pins_its_identity(self):
+        """Bundle ID verified on the signed universal 2.4.2 DMG (Team ID
+        XQK7C38HH5, Li Jiang); com.softfever3d.orca-slicer died with v2.3.1.
+        The OS floor is the Intel slice's LC_BUILD_VERSION minos (arm64 slice
+        says 11.0, which every arm64 Mac satisfies). The source URL must stay
+        on the canonical OrcaSlicer org, not the pre-move SoftFever path."""
+        handler = _reload_handler()
+        orca = next(a for a in handler.APPS if a["name"] == "OrcaSlicer")
+        self.assertEqual(
+            orca["version_source"]["url"],
+            "https://api.github.com/repos/OrcaSlicer/OrcaSlicer/releases/latest",
+        )
+        self.assertNotIn("version_parts", orca["version_source"])
+        self.assertEqual(orca["patch_template"]["minimumOperatingSystem"], "10.15.0")
+        self.assertEqual(orca["patch_template"]["capabilities"][0]["value"], "10.15.0")
+        self.assertEqual(orca["version_pattern"], r"^\d+\.\d+\.\d+$")
+        criteria_values = [
+            c["value"]
+            for component in orca["patch_template"]["components"]
+            for c in component["criteria"]
+        ]
+        self.assertIn("com.orcaslicer.OrcaSlicer", criteria_values)
 
     def test_drc_insight_records_the_wida_floor_we_have_acknowledged(self):
         """Pinned as a literal so the floor-change tests cannot pass by reading

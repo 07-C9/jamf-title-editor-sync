@@ -480,5 +480,50 @@
         }
       ]
     }
+  },
+  {
+    "name": "OrcaSlicer",
+    "enabled": true,
+    "title_id_env_var": "TITLE_EDITOR_ORCASLICER_TITLE_ID",
+    "version_source": {
+      "type": "github_releases",
+      "url": "https://api.github.com/repos/OrcaSlicer/OrcaSlicer/releases/latest"
+    },
+    "version_pattern": "^\\d+\\.\\d+\\.\\d+$",
+    "patch_template": {
+      "enabled": true,
+      "standalone": true,
+      "reboot": false,
+      "minimumOperatingSystem": "10.15.0",
+      "killApps": [],
+      "components": [
+        {
+          "name": "OrcaSlicer",
+          "version": "{version}",
+          "criteria": [
+            {
+              "name": "Application Bundle ID",
+              "operator": "is",
+              "value": "com.orcaslicer.OrcaSlicer",
+              "type": "recon"
+            },
+            {
+              "name": "Application Version",
+              "operator": "is",
+              "value": "{version}",
+              "type": "recon"
+            }
+          ]
+        }
+      ],
+      "capabilities": [
+        {
+          "name": "Operating System Version",
+          "operator": "greater than",
+          "value": "10.15.0",
+          "type": "recon"
+        }
+      ]
+    }
   }
 ]
