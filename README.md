@@ -522,6 +522,8 @@ terraform apply
 | `redirect_filename` | Issues the request with redirects disabled, reads the version from the `Location` header's filename via `regex`. Never downloads the body. | Washington Secure Browser geturls redirect |
 | `electron_updater_feed` | Fetches an electron-updater YAML feed, reads the top-level `version:` line | GMetrix latest-mac.yml |
 
+`github_releases` calls the GitHub API, which allows 60 unauthenticated requests per hour per source IP. On AWS that bucket is shared with every other tenant behind the same egress IP, so runs can hit 403 rate limits caused by other tenants' traffic. To authenticate instead, set `github_token_enabled = true` in `terraform.tfvars`, apply, and put a GitHub personal access token in the `github-token` SSM parameter (same `put-parameter` flow as the Title Editor credentials). Authenticated requests get 5,000 per hour keyed to the token's owner. A fine-grained token with no repository grants is enough: every fine-grained token can read public repositories, and reading releases needs nothing more. Leave the flag off and the Lambda stays unauthenticated.
+
 ## Monitoring
 
 Six CloudWatch alarms, all emailing via SNS:
@@ -556,7 +558,7 @@ An optional seventh alarm watches whether Jamf Pro is actually ingesting what th
 - Lambda has no function URL, no API Gateway, no public endpoint. Only EventBridge can invoke it.
 - Credentials stored in SSM Parameter Store as SecureStrings, encrypted with the AWS-managed KMS key.
 - Terraform creates SSM params with placeholders. Real values are set via CLI after deploy. `terraform.tfvars` is gitignored.
-- The Lambda IAM role can read its two SSM parameters, write to its own log group, publish metrics into the `JamfPatchSync` namespace, and publish to the alerts topic. When the Jamf Pro drift check is configured it can also read that one Secrets Manager secret. Every grant is scoped to a specific ARN except `PutMetricData`, which has no resource-level permissions and is restricted by namespace instead.
+- The Lambda IAM role can read its SSM parameters (the Title Editor credentials, plus the GitHub token when enabled), write to its own log group, publish metrics into the `JamfPatchSync` namespace, and publish to the alerts topic. When the Jamf Pro drift check is configured it can also read that one Secrets Manager secret. Every grant is scoped to a specific ARN except `PutMetricData`, which has no resource-level permissions and is restricted by namespace instead.
 - Version strings are validated against a regex before any Title Editor API call.
 - The handler never logs credentials or bearer tokens.
 

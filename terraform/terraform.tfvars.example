@@ -23,6 +23,10 @@ alert_email                   = "you@example.com"
 # schedule_expression = "cron(0 6,18 * * ? *)"
 # log_retention_days  = 30
 
+# Optional: authenticate GitHub API requests (5000 req/hr instead of 60/hr shared per
+# egress IP). After apply, put a read-only PAT in the github-token SSM parameter.
+# github_token_enabled = true
+
 # Optional: enables the Jamf Pro definition drift check (leave out to disable)
 jamf_pro_url         = "https://yourorg.jamfcloud.com"
 jamf_pro_secret_name = "jamf-title-editor-sync/jamf-pro-readonly"

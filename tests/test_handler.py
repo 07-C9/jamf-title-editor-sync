@@ -41,6 +41,7 @@ def _reload_handler():
     importlib.reload(handler)
     handler._cached_creds = None
     handler._ssm_client = None
+    handler._cached_github_token = handler._GITHUB_TOKEN_UNSET
     return handler
 
 
@@ -291,6 +292,59 @@ class TestLambdaHandler(unittest.TestCase):
             handler._get_credentials()
 
         self.assertEqual(mock_ssm.get_parameter.call_count, 2)
+
+
+class TestGithubToken(unittest.TestCase):
+    """Optional GitHub auth: SSM_GITHUB_TOKEN_PATH names an SSM SecureString
+    holding a PAT. Unset means unauthenticated (60/hr shared egress-IP bucket);
+    set means 5000/hr keyed to the token owner."""
+
+    def _set_token_path(self, path):
+        os.environ["SSM_GITHUB_TOKEN_PATH"] = path
+        self.addCleanup(os.environ.pop, "SSM_GITHUB_TOKEN_PATH", None)
+
+    def test_no_env_var_returns_none_without_touching_ssm(self):
+        handler = _reload_handler()
+        with patch("handler.boto3.client") as client_mock:
+            self.assertIsNone(handler._get_github_token())
+            client_mock.assert_not_called()
+
+    def test_token_read_from_ssm_with_decryption_and_cached(self):
+        handler = _reload_handler()
+        self._set_token_path("/test/github-token")
+        mock_ssm = MagicMock()
+        mock_ssm.get_parameter.return_value = {"Parameter": {"Value": "tok-value"}}
+        with patch("handler.boto3.client", return_value=mock_ssm):
+            self.assertEqual(handler._get_github_token(), "tok-value")
+            self.assertEqual(handler._get_github_token(), "tok-value")
+        self.assertEqual(mock_ssm.get_parameter.call_count, 1)
+        mock_ssm.get_parameter.assert_called_once_with(
+            Name="/test/github-token", WithDecryption=True
+        )
+
+    def test_github_fetch_sends_bearer_header_when_token_present(self):
+        handler = _reload_handler()
+        api_response = {"tag_name": "v2.4.2"}
+        with patch("handler._get_github_token", return_value="tok-value"):
+            with patch("handler.urllib.request.urlopen",
+                       return_value=_make_response(api_response)) as urlopen_mock:
+                handler._fetch_version_github(
+                    "https://api.github.com/repos/o/r/releases/latest", None, "App"
+                )
+        req = urlopen_mock.call_args[0][0]
+        self.assertEqual(req.get_header("Authorization"), "Bearer tok-value")
+
+    def test_github_fetch_omits_auth_header_without_token(self):
+        handler = _reload_handler()
+        api_response = {"tag_name": "v2.4.2"}
+        with patch("handler._get_github_token", return_value=None):
+            with patch("handler.urllib.request.urlopen",
+                       return_value=_make_response(api_response)) as urlopen_mock:
+                handler._fetch_version_github(
+                    "https://api.github.com/repos/o/r/releases/latest", None, "App"
+                )
+        req = urlopen_mock.call_args[0][0]
+        self.assertIsNone(req.get_header("Authorization"))
 
 
 class TestFetchVersionHtmlScrape(unittest.TestCase):

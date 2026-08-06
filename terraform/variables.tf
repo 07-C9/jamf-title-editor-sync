@@ -88,6 +88,12 @@ variable "jamf_pro_secret_name" {
   default     = ""
 }
 
+variable "github_token_enabled" {
+  description = "Create the github-token SSM parameter and authenticate GitHub API requests with it (5000 req/hr keyed to the token owner instead of 60/hr shared per egress IP). After enabling, put a read-only GitHub PAT in the parameter."
+  type        = bool
+  default     = false
+}
+
 variable "aws_region" {
   description = "AWS region to deploy into"
   type        = string

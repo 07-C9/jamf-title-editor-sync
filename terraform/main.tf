@@ -67,6 +67,18 @@ resource "aws_ssm_parameter" "te_password" {
   }
 }
 
+resource "aws_ssm_parameter" "github_token" {
+  count       = var.github_token_enabled ? 1 : 0
+  name        = "/${var.project_name}/github-token"
+  description = "Read-only GitHub PAT for authenticated API requests (5000 req/hr), read by the ${var.project_name} Lambda at runtime"
+  type        = "SecureString"
+  value       = "CHANGE_ME"
+
+  lifecycle {
+    ignore_changes = [value]
+  }
+}
+
 # --- IAM: Lambda execution role ---
 
 
@@ -100,10 +112,10 @@ resource "aws_iam_role_policy" "lambda" {
         Sid    = "SSMReadCredentials"
         Effect = "Allow"
         Action = "ssm:GetParameter"
-        Resource = [
+        Resource = concat([
           aws_ssm_parameter.te_username.arn,
           aws_ssm_parameter.te_password.arn,
-        ]
+        ], aws_ssm_parameter.github_token[*].arn)
       },
       {
         Sid    = "CloudWatchLogs"
@@ -180,6 +192,7 @@ resource "aws_lambda_function" "patch_sync" {
       TITLE_EDITOR_ATRIUM_CAPTURE_TITLE_ID          = var.title_editor_atrium_capture_title_id
       SSM_USERNAME_PATH                             = aws_ssm_parameter.te_username.name
       SSM_PASSWORD_PATH                             = aws_ssm_parameter.te_password.name
+      SSM_GITHUB_TOKEN_PATH                         = try(aws_ssm_parameter.github_token[0].name, "")
       ALERT_TOPIC_ARN                               = aws_sns_topic.alerts.arn
       JAMF_PRO_URL                                  = var.jamf_pro_url
       JAMF_PRO_SECRET_ID                            = var.jamf_pro_secret_name

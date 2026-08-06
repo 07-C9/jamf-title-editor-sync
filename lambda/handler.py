@@ -89,6 +89,8 @@ APPS = json.loads((Path(__file__).parent / "apps.json").read_text())
 
 _ssm_client = None
 _cached_creds = None
+_GITHUB_TOKEN_UNSET = object()
+_cached_github_token = _GITHUB_TOKEN_UNSET
 
 
 def _get_ssm_client():
@@ -112,6 +114,25 @@ def _get_credentials():
     )["Parameter"]["Value"]
     _cached_creds = (username, password)
     return _cached_creds
+
+
+def _get_github_token():
+    """Optional GitHub PAT for authenticated API requests (5000/hr keyed to the
+    token owner instead of 60/hr shared per egress IP). SSM_GITHUB_TOKEN_PATH
+    unset or empty means unauthenticated."""
+    global _cached_github_token
+    if _cached_github_token is not _GITHUB_TOKEN_UNSET:
+        return _cached_github_token
+
+    path = os.environ.get("SSM_GITHUB_TOKEN_PATH", "")
+    if not path:
+        _cached_github_token = None
+        return None
+
+    _cached_github_token = _get_ssm_client().get_parameter(
+        Name=path, WithDecryption=True
+    )["Parameter"]["Value"]
+    return _cached_github_token
 
 
 def _get_title_editor_token(base_url, username, password):
@@ -163,7 +184,11 @@ def _fetch_version_html(url, regex, app_name):
 
 def _fetch_version_github(url, version_parts, app_name):
     def fetch():
-        req = urllib.request.Request(url, headers={"Accept": "application/json"})
+        headers = {"Accept": "application/json"}
+        token = _get_github_token()
+        if token:
+            headers["Authorization"] = f"Bearer {token}"
+        req = urllib.request.Request(url, headers=headers)
         with urllib.request.urlopen(req, timeout=15) as resp:
             return json.loads(resp.read())
 
