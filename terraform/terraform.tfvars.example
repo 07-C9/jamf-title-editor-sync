@@ -14,6 +14,7 @@ title_editor_dymo_connect_title_id            = "9"
 title_editor_drc_insight_title_id             = "10"
 title_editor_plaud_title_id                   = "11"
 title_editor_orcaslicer_title_id              = "12"
+title_editor_atrium_capture_title_id          = "13"
 alert_email                   = "you@example.com"
 
 # Optional overrides (uncomment to change defaults):

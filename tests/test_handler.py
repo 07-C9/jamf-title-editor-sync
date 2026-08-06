@@ -1363,6 +1363,58 @@ class TestOrcaSlicerPatchBody(unittest.TestCase):
         self.assertEqual(json.dumps(app_config["patch_template"]), original)
 
 
+class TestFetchVersionAtriumCapture(unittest.TestCase):
+
+    def _atrium_config(self, handler):
+        return next(a for a in handler.APPS if a["name"] == "Atrium Capture")
+
+    def test_stable_tag_version(self):
+        handler = _reload_handler()
+        app_config = self._atrium_config(handler)
+        api_response = {"tag_name": "v1.0.2", "name": "Atrium Capture 1.0.2"}
+        with patch("handler.urllib.request.urlopen", return_value=_make_response(api_response)):
+            version = handler._fetch_latest_version(app_config)
+            self.assertEqual(version, "1.0.2")
+
+    def test_prerelease_suffix_tag_rejected_by_pattern(self):
+        """The repo is PSD's own; if a beta tag ever ships without the
+        prerelease flag, /releases/latest would serve it and the version
+        pattern must refuse it loudly."""
+        handler = _reload_handler()
+        app_config = self._atrium_config(handler)
+        api_response = {"tag_name": "v1.1.0-beta"}
+        with patch("handler.urllib.request.urlopen", return_value=_make_response(api_response)):
+            with self.assertRaises(ValueError) as ctx:
+                handler._fetch_latest_version(app_config)
+            self.assertIn("does not match", str(ctx.exception))
+
+
+class TestAtriumCapturePatchBody(unittest.TestCase):
+
+    def _atrium_config(self, handler):
+        return next(a for a in handler.APPS if a["name"] == "Atrium Capture")
+
+    def test_atrium_capture_version_substitution(self):
+        handler = _reload_handler()
+        app_config = self._atrium_config(handler)
+        body = handler._build_patch_body("1.0.2", app_config)
+        self.assertEqual(body["version"], "1.0.2")
+        self.assertEqual(body["components"][0]["version"], "1.0.2")
+        criteria = body["components"][0]["criteria"]
+        criteria_values = [c["value"] for c in criteria]
+        self.assertIn("1.0.2", criteria_values)
+        self.assertIn("org.psd401.AtriumCapture", criteria_values)
+        self.assertEqual({c["type"] for c in criteria}, {"recon"})
+        self.assertIn("releaseDate", body)
+
+    def test_atrium_capture_template_not_mutated(self):
+        handler = _reload_handler()
+        app_config = self._atrium_config(handler)
+        original = json.dumps(app_config["patch_template"])
+        handler._build_patch_body("1.0.2", app_config)
+        self.assertEqual(json.dumps(app_config["patch_template"]), original)
+
+
 class TestBuildFailureAlert(unittest.TestCase):
 
     def test_subject_and_body_carry_failure_detail(self):
@@ -2563,6 +2615,7 @@ class TestAppsJsonIntegrity(unittest.TestCase):
         "DRC INSIGHT": "html_scrape",
         "Plaud": "electron_updater_feed",
         "OrcaSlicer": "github_releases",
+        "Atrium Capture": "github_releases",
     }
 
     def test_every_app_uses_the_expected_source_type(self):
@@ -2648,6 +2701,28 @@ class TestAppsJsonIntegrity(unittest.TestCase):
             for c in component["criteria"]
         ]
         self.assertIn("com.orcaslicer.OrcaSlicer", criteria_values)
+
+    def test_atrium_capture_pins_its_identity(self):
+        """Bundle ID, OS floor, and Team ID 87DL7L9GU6 (Peninsula School
+        District) verified on the signed, notarized 1.0.2 pkg. The source URL
+        must stay on the psd401 org repo; CFBundleShortVersionString equals
+        the tag minus v, so recon Application Version matches directly."""
+        handler = _reload_handler()
+        atrium = next(a for a in handler.APPS if a["name"] == "Atrium Capture")
+        self.assertEqual(
+            atrium["version_source"]["url"],
+            "https://api.github.com/repos/psd401/atrium-capture/releases/latest",
+        )
+        self.assertNotIn("version_parts", atrium["version_source"])
+        self.assertEqual(atrium["patch_template"]["minimumOperatingSystem"], "14.0")
+        self.assertEqual(atrium["patch_template"]["capabilities"][0]["value"], "14.0")
+        self.assertEqual(atrium["version_pattern"], r"^\d+\.\d+\.\d+$")
+        criteria_values = [
+            c["value"]
+            for component in atrium["patch_template"]["components"]
+            for c in component["criteria"]
+        ]
+        self.assertIn("org.psd401.AtriumCapture", criteria_values)
 
     def test_drc_insight_records_the_wida_floor_we_have_acknowledged(self):
         """Pinned as a literal so the floor-change tests cannot pass by reading

@@ -66,6 +66,11 @@ variable "title_editor_orcaslicer_title_id" {
   type        = string
 }
 
+variable "title_editor_atrium_capture_title_id" {
+  description = "Numeric ID of the Atrium Capture software title in Title Editor"
+  type        = string
+}
+
 variable "alert_email" {
   description = "Email address for failure notifications"
   type        = string
