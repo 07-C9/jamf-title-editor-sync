@@ -217,7 +217,14 @@ def _fetch_version_redirect(url, regex, app_name):
             # trouble should escape to the retry wrapper.
             if e.code in TRANSIENT_HTTP_STATUSES:
                 raise
-            return e.headers.get("Location", "")
+            location = e.headers.get("Location", "")
+            if not location and not (300 <= e.code < 400):
+                # A bot challenge or endpoint change answers 4xx with no
+                # Location; name the status instead of blaming the filename.
+                raise ValueError(
+                    f"Redirect source answered HTTP {e.code} with no Location header"
+                )
+            return location
 
     location = _with_retries(f"version source GET {url}", fetch)
     match = re.search(regex, location)

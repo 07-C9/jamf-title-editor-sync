@@ -768,6 +768,25 @@ class TestFetchVersionRedirect(unittest.TestCase):
                 handler._fetch_latest_version(app_config)
             self.assertIn("No version found", str(ctx.exception))
 
+    def test_non_redirect_status_names_the_http_code(self):
+        """A bot challenge answers 403 with no Location at all. That must
+        surface as the HTTP status, not as a filename-format complaint."""
+        import email.message
+        handler = _reload_handler()
+        app_config = self._make_redirect_app_config()
+        challenge = urllib.error.HTTPError(
+            url="https://sb.portal.cambiumast.com/geturls",
+            code=403, msg="Forbidden", hdrs=email.message.Message(),
+            fp=io.BytesIO(b"<html>Just a moment...</html>"),
+        )
+        mock_opener = MagicMock()
+        mock_opener.open.side_effect = challenge
+        with patch("handler.urllib.request.build_opener", return_value=mock_opener):
+            with self.assertRaises(RuntimeError) as ctx:
+                handler._fetch_latest_version(app_config)
+            self.assertIn("HTTP 403", str(ctx.exception))
+            self.assertNotIn("No version found", str(ctx.exception))
+
 
 class TestTransientRetries(unittest.TestCase):
     """A single transient failure (5xx, timeout) on an idempotent call must not
@@ -2676,6 +2695,15 @@ class TestAppsJsonIntegrity(unittest.TestCase):
         handler = _reload_handler()
         actual = {a["name"]: a["version_source"]["type"] for a in handler.APPS}
         self.assertEqual(actual, self.EXPECTED_SOURCE_TYPES)
+
+    def test_wasecurebrowser_ships_disabled(self):
+        """Cambium put geturls behind a Cloudflare browser challenge, which
+        blocks every non-browser client. The entry stays disabled until the
+        endpoint answers automation again; the Title Editor title keeps
+        reporting at its held version meanwhile."""
+        handler = _reload_handler()
+        wsb = next(a for a in handler.APPS if a["name"] == "Washington Secure Browser")
+        self.assertFalse(wsb["enabled"])
 
     def test_every_source_type_is_one_the_handler_dispatches(self):
         handler = _reload_handler()

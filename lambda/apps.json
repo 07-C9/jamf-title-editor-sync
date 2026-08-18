@@ -217,7 +217,7 @@
   },
   {
     "name": "Washington Secure Browser",
-    "enabled": true,
+    "enabled": false,
     "title_id_env_var": "TITLE_EDITOR_WASECUREBROWSER_TITLE_ID",
     "version_source": {
       "type": "redirect_filename",

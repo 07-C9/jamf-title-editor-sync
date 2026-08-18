@@ -315,6 +315,8 @@ This app installs to `/Applications/WASecureBrowser.app` with a stable bundle ID
 
 The `clientName=washington` query parameter is state-specific; other states serve a different signed build. Never pin the S3 URL the redirect points at - it's a short-lived presigned URL regenerated per request. Always hit `geturls`.
 
+As of August 2026 Cambium fronts `sb.portal.cambiumast.com` with a bot challenge that answers HTTP 403 to non-browser clients, which breaks this source for automation. The shipped config carries the entry with `"enabled": false`; the handler skips disabled apps and the Title Editor definition keeps reporting at its last synced version. A 4xx with no `Location` header raises an error naming the status, so a challenge reads as `HTTP 403`, not as a filename problem. If the endpoint answers 301 to plain HTTP clients again, set `"enabled": true` and redeploy.
+
 ## Download-URL canary
 
 Separate from patch-version sync, the Lambda runs a download-URL health check on every invocation. This guards against a vendor silently changing or pulling the installer that an Installomator label (or any constructed-URL deploy) depends on.
