@@ -111,6 +111,135 @@ class TestBuildPatchBody(unittest.TestCase):
         self.assertEqual(json.dumps(app_config["patch_template"]), original)
 
 
+class TestReleaseDateOrdering(unittest.TestCase):
+    """Title Editor and Jamf order a title's patches by releaseDate; the newest-dated
+    patch is what the update-available smart group treats as Latest Version. The
+    pinned currentVersion must hold that newest date. A backfill recorded without
+    moving the pin (is_current=False) must sort below it - whether the backfill is
+    older OR newer than the pin - or up-to-date machines land in the group."""
+
+    @staticmethod
+    def _parse(s):
+        from datetime import datetime, timezone
+        return datetime.strptime(s, "%Y-%m-%dT%H:%M:%SZ").replace(tzinfo=timezone.utc)
+
+    def test_first_patch_is_well_formed(self):
+        handler = _reload_handler()
+        body = handler._build_patch_body("149.0.7827.54", handler.APPS[0], existing_patches=[])
+        self.assertRegex(body["releaseDate"], r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+
+    def test_promoted_version_sorts_newest(self):
+        handler = _reload_handler()
+        existing = [
+            {"version": "148.0.0.0", "releaseDate": "2026-08-17T22:00:00Z"},
+            {"version": "149.0.7827.50", "releaseDate": "2026-08-17T23:00:00Z"},
+        ]
+        body = handler._build_patch_body(
+            "149.0.7827.54", handler.APPS[0], existing_patches=existing, is_current=True
+        )
+        d = self._parse(body["releaseDate"])
+        for p in existing:
+            self.assertGreater(d, self._parse(p["releaseDate"]))
+
+    def test_backfill_straggler_sorts_below_everything(self):
+        handler = _reload_handler()
+        existing = [
+            {"version": "149.0.7827.50", "releaseDate": "2026-08-17T22:59:32Z"},
+            {"version": "149.0.7827.52", "releaseDate": "2026-08-17T22:59:35Z"},
+            {"version": "149.0.7827.54", "releaseDate": "2026-08-17T22:59:37Z"},
+        ]
+        body = handler._build_patch_body(
+            "100.0.0.0", handler.APPS[0], existing_patches=existing, is_current=False
+        )
+        d = self._parse(body["releaseDate"])
+        for p in existing:
+            self.assertLess(d, self._parse(p["releaseDate"]))
+
+    def test_newer_backfill_still_sorts_below_the_pin(self):
+        # A build recorded with --add-only is not the standard even if its version
+        # is higher than the pin: it must never steal Latest Version from the pin.
+        handler = _reload_handler()
+        existing = [
+            {"version": "7.4.2.1717", "releaseDate": "2026-08-17T22:59:32Z"},
+            {"version": "7.4.3.4323", "releaseDate": "2026-08-17T22:59:37Z"},
+        ]
+        body = handler._build_patch_body(
+            "7.4.9.9999", handler.APPS[0], existing_patches=existing, is_current=False
+        )
+        d = self._parse(body["releaseDate"])
+        for p in existing:
+            self.assertLess(d, self._parse(p["releaseDate"]))
+
+    def test_forticlient_production_regression(self):
+        # The exact failure: 7.2.4.0850 (old) recorded after the 7.4 builds must not
+        # become the newest-dated patch. The pin 7.4.3.4323 stays on top.
+        handler = _reload_handler()
+        existing = [
+            {"version": "7.4.2.1717", "releaseDate": "2026-08-17T22:59:32Z"},
+            {"version": "7.4.3.1761", "releaseDate": "2026-08-17T22:59:35Z"},
+            {"version": "7.4.3.4323", "releaseDate": "2026-08-17T22:59:37Z"},
+        ]
+        body = handler._build_patch_body(
+            "7.2.4.0850", handler.APPS[0], existing_patches=existing, is_current=False
+        )
+        straggler = self._parse(body["releaseDate"])
+        newest_existing = max(self._parse(p["releaseDate"]) for p in existing)
+        self.assertLess(straggler, newest_existing)
+
+    def test_backward_compatible_without_existing_patches(self):
+        handler = _reload_handler()
+        body = handler._build_patch_body("149.0.7827.54", handler.APPS[0])
+        self.assertIn("releaseDate", body)
+        self.assertRegex(body["releaseDate"], r"^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}Z$")
+
+
+class TestPinnedPatchNotLatest(unittest.TestCase):
+    """The ongoing guard: flag any title whose pinned currentVersion is not the top
+    patch (absoluteOrderId 0) - the exact condition that stranded up-to-date machines
+    in the FortiClient update-available group, since Jamf ingests that order."""
+
+    def test_healthy_pin_is_top(self):
+        handler = _reload_handler()
+        info = {"currentVersion": "7.4.3.4323", "patches": [
+            {"version": "7.4.3.4323", "absoluteOrderId": 0},
+            {"version": "7.4.2.1717", "absoluteOrderId": 1},
+        ]}
+        self.assertIsNone(handler._pinned_patch_not_latest(info))
+
+    def test_flags_straggler_above_pin(self):
+        handler = _reload_handler()
+        info = {"currentVersion": "7.4.3.4323", "patches": [
+            {"version": "7.2.4.0850", "absoluteOrderId": 0},
+            {"version": "7.4.3.4323", "absoluteOrderId": 1},
+        ]}
+        msg = handler._pinned_patch_not_latest(info)
+        self.assertIsNotNone(msg)
+        self.assertIn("7.4.3.4323", msg)
+        self.assertIn("7.2.4.0850", msg)
+
+    def test_none_when_pin_absent_from_patches(self):
+        handler = _reload_handler()
+        info = {"currentVersion": "9.9.9.9", "patches": [
+            {"version": "7.4.3.4323", "absoluteOrderId": 0},
+            {"version": "7.2.4.0850", "absoluteOrderId": 1},
+        ]}
+        self.assertIsNone(handler._pinned_patch_not_latest(info))
+
+    def test_none_when_order_missing(self):
+        handler = _reload_handler()
+        info = {"currentVersion": "7.4.3.4323", "patches": [
+            {"version": "7.4.3.4323"}, {"version": "7.2.4.0850"},
+        ]}
+        self.assertIsNone(handler._pinned_patch_not_latest(info))
+
+    def test_none_for_single_patch(self):
+        handler = _reload_handler()
+        info = {"currentVersion": "7.4.3.4323", "patches": [
+            {"version": "7.4.3.4323", "absoluteOrderId": 0},
+        ]}
+        self.assertIsNone(handler._pinned_patch_not_latest(info))
+
+
 class TestLambdaHandler(unittest.TestCase):
 
     def setUp(self):
@@ -170,6 +299,43 @@ class TestLambdaHandler(unittest.TestCase):
         self.assertEqual(result["statusCode"], 200)
         self.assertEqual(result["results"][0]["status"], "current")
         self.assertEqual(urlopen_mock.call_count, 3)
+
+    def test_inverted_patch_order_flags_and_alerts(self):
+        handler = _reload_handler()
+        _disable_download_checks(self)
+        handler.APPS = [a for a in handler.APPS if a["name"] == "Google Chrome"]
+
+        mock_ssm = MagicMock()
+        mock_ssm.get_parameter.side_effect = [
+            {"Parameter": {"Value": "testuser"}},
+            {"Parameter": {"Value": "testpass"}},
+        ]
+        token_resp = _make_response({"token": "test-bearer-token"})
+        version_api_resp = _make_response({"releases": [{"version": "149.0.7827.54", "fraction": 1}]})
+        # Pin is current (so no write happens), but a straggler sits above it in the
+        # title order - the exact condition the guard must catch.
+        title_get_resp = _make_response({
+            "currentVersion": "149.0.7827.54",
+            "enabled": True,
+            "patches": [
+                {"version": "100.0.0.0", "absoluteOrderId": 0},
+                {"version": "149.0.7827.54", "absoluteOrderId": 1},
+            ],
+        })
+        responses = [token_resp, version_api_resp, title_get_resp]
+
+        with patch("handler.urllib.request.urlopen", side_effect=responses):
+            with patch("handler.boto3.client") as boto_mock:
+                boto_mock.side_effect = lambda svc: mock_ssm if svc == "ssm" else MagicMock()
+                with patch("handler._run_minimum_version_checks", return_value=([], [])):
+                    with patch("handler._publish_failure_alert") as alert_mock:
+                        result = handler.lambda_handler({}, None)
+
+        inverted = [r for r in result["results"] if r.get("status") == "order_inverted"]
+        self.assertEqual(len(inverted), 1)
+        self.assertIn("149.0.7827.54", inverted[0]["detail"])
+        self.assertIn("100.0.0.0", inverted[0]["detail"])
+        alert_mock.assert_called_once()
 
     def test_new_version_triggers_update(self):
         handler = _reload_handler()
@@ -1582,6 +1748,24 @@ class TestBuildFailureAlert(unittest.TestCase):
         self.assertIn("minimum", subject.lower())
         self.assertIn(detail, body)
         self.assertNotIn("Failed:", body)
+
+    def test_inverted_order_only_run_is_not_labeled_failed(self):
+        handler = _reload_handler()
+        detail = ("pinned 7.4.3.4323 is not the top patch - 7.2.4.0850 "
+                  "(absoluteOrderId 0) sits above it")
+        results = [
+            {"app": "Google Chrome", "status": "current", "version": "150.0.7871.115"},
+            {"app": "FortiClient (PSD)", "check": "patch_order",
+             "status": "order_inverted", "detail": detail},
+        ]
+        subject, body = handler._build_failure_alert(results, [], [], "req-inv")
+        self.assertNotIn("FAILED", subject)
+        self.assertIn("patch order inverted", subject.lower())
+        self.assertIn("FortiClient (PSD)", subject)
+        self.assertIn(detail, body)
+        self.assertNotIn("Failed:", body)
+        # the inverted title must not be miscounted as an app sync
+        self.assertIn("App syncs - all 1 OK:", body)
 
 
 class TestFailureAlertPublish(unittest.TestCase):

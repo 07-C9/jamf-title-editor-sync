@@ -14,7 +14,7 @@ import urllib.error
 import urllib.parse
 import urllib.request
 import xml.etree.ElementTree as ET
-from datetime import datetime, timezone
+from datetime import datetime, timedelta, timezone
 from pathlib import Path
 
 import boto3
@@ -338,9 +338,79 @@ def _get_title_info(base_url, token, title_id):
     )
 
 
-def _build_patch_body(version, app_config):
+_TE_DATE_FMT = "%Y-%m-%dT%H:%M:%SZ"
+
+
+def _parse_release_date(value):
+    """Parse a Title Editor releaseDate to an aware UTC datetime, tolerating an
+    optional fractional-seconds part. Returns None on anything it cannot read."""
+    if not value:
+        return None
+    text = value.strip().rstrip("Z").split(".", 1)[0]
+    try:
+        return datetime.strptime(text, "%Y-%m-%dT%H:%M:%S").replace(tzinfo=timezone.utc)
+    except ValueError:
+        return None
+
+
+def _release_date_for(version, existing_patches, is_current=True):
+    """Pick a releaseDate that keeps the pinned version on top of the title.
+
+    Title Editor sorts a title's patches by releaseDate and Jamf treats the
+    newest-dated patch as "Latest Version" - the value the update-available smart
+    group keys off. The version being pinned as currentVersion must therefore hold
+    the newest date. `is_current` says which case this add is:
+
+    - True (an upgrade or promotion - this version becomes currentVersion): sit
+      above every existing patch, so the pin is what Jamf reports as latest.
+    - False (a backfill recorded without moving the pin - a straggler build seen
+      in the Unknown-version report): sit strictly below every existing patch, so
+      it can never outrank the pin and strand up-to-date machines in the
+      update-available group. This holds whether the straggler is older OR newer
+      than the pin - a recorded-but-not-promoted build is never the standard."""
+    now = datetime.now(timezone.utc)
+    others = [p for p in (existing_patches or []) if p.get("version") != version]
+    if not others:
+        return now.strftime(_TE_DATE_FMT)
+
+    dates = [d for d in (_parse_release_date(p.get("releaseDate")) for p in others) if d]
+
+    if is_current:
+        newest = max(dates) if dates else now
+        return max(now, newest + timedelta(seconds=1)).strftime(_TE_DATE_FMT)
+
+    oldest = min(dates) if dates else now
+    return (oldest - timedelta(seconds=1)).strftime(_TE_DATE_FMT)
+
+
+def _pinned_patch_not_latest(title_info):
+    """Guard against the failure this system hit once: a patch other than the
+    pinned currentVersion sits at the top of the title's order (absoluteOrderId 0),
+    so Jamf ingests it as "Latest Version" and the update-available smart group
+    flags every up-to-date machine as behind. Jamf orders by absoluteOrderId, which
+    Title Editor assigns from releaseDate at insert time - so this checks the stored
+    order, not the dates (which an edit can leave inconsistent with the order).
+    Return a human message when the pin is NOT the top patch, else None. Tolerant:
+    returns None when it lacks the currentVersion or order to judge."""
+    current = title_info.get("currentVersion")
+    ordered = [
+        (p.get("version"), p.get("absoluteOrderId"))
+        for p in title_info.get("patches") or []
+    ]
+    ordered = [(v, o) for v, o in ordered if isinstance(o, int)]
+    pin_order = next((o for v, o in ordered if v == current), None)
+    if not current or pin_order is None or len(ordered) < 2:
+        return None
+    top_version, top_order = min(ordered, key=lambda vo: vo[1])
+    if top_order >= pin_order:
+        return None
+    return (f"pinned {current} is not the top patch - {top_version} "
+            f"(absoluteOrderId {top_order}) sits above it")
+
+
+def _build_patch_body(version, app_config, existing_patches=None, is_current=True):
     template = copy.deepcopy(app_config["patch_template"])
-    release_date = datetime.now(timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    release_date = _release_date_for(version, existing_patches, is_current)
 
     def replace_version(obj):
         if isinstance(obj, str):
@@ -357,11 +427,11 @@ def _build_patch_body(version, app_config):
     return patch
 
 
-def _update_title(base_url, token, title_id, version, app_config, patch_exists=False):
+def _update_title(base_url, token, title_id, version, app_config, patch_exists=False, existing_patches=None):
     if patch_exists:
         logger.info(f"Patch {version} already exists for {app_config['name']}, skipping POST")
     else:
-        patch_body = _build_patch_body(version, app_config)
+        patch_body = _build_patch_body(version, app_config, existing_patches)
         try:
             _title_editor_request(
                 base_url, token, "POST", f"/v2/softwaretitles/{title_id}/patches", patch_body
@@ -589,6 +659,7 @@ def _build_failure_alert(results, failures, download_failures, request_id):
 
     changed = [r for r in results if r.get("status") == "changed"]
     blocked = [r for r in results if r.get("status") == "regression_blocked"]
+    inverted = [r for r in results if r.get("status") == "order_inverted"]
     failed_results = [r for r in results if r.get("status") == "failed"]
     failed = bool(failures or download_failures)
 
@@ -597,6 +668,9 @@ def _build_failure_alert(results, failures, download_failures, request_id):
     elif blocked:
         apps = ", ".join(r["app"] for r in blocked)
         subject = f"{function_name}: version downgrade refused - {apps}"
+    elif inverted:
+        apps = ", ".join(r["app"] for r in inverted)
+        subject = f"{function_name}: patch order inverted - {apps}"
     else:
         subject = f"{function_name}: vendor minimum version changed"
     if len(subject) > 100:
@@ -608,6 +682,8 @@ def _build_failure_alert(results, failures, download_failures, request_id):
             attention.append("'Vendor minimum version changed'")
         if blocked:
             attention.append("'Version downgrade refused'")
+        if inverted:
+            attention.append("'Patch order inverted'")
         if len(attention) > 1:
             intro = f"{function_name} run failed. Items under {' and '.join(attention)} need attention."
         else:
@@ -616,6 +692,8 @@ def _build_failure_alert(results, failures, download_failures, request_id):
         attention = []
         if blocked:
             attention.append("'Version downgrade refused'")
+        if inverted:
+            attention.append("'Patch order inverted'")
         if changed:
             attention.append("'Vendor minimum version changed'")
         intro = (
@@ -648,7 +726,16 @@ def _build_failure_alert(results, failures, download_failures, request_id):
         for r in blocked:
             lines.append(f"  - {r['app']}: kept {r['from']}, refused {r['blocked']}")
 
-    app_results = [r for r in results if "app" in r]
+    if inverted:
+        lines.append("")
+        lines.append(
+            "Patch order inverted (a newer-dated patch outranks the pin; Jamf's "
+            "smart group would call the wrong build latest):"
+        )
+        for r in inverted:
+            lines.append(f"  - {r['app']}: {r['detail']}")
+
+    app_results = [r for r in results if "app" in r and "check" not in r]
     ok = [r for r in app_results if r.get("status") in ("current", "updated")]
     if app_results:
         lines.append("")
@@ -700,6 +787,7 @@ def lambda_handler(event, context):
     failures = []
     te_state = {}
     regressions = 0
+    inversions = 0
     for app in APPS:
         if not app.get("enabled", True):
             logger.info(f"Skipping disabled app: {app['name']}")
@@ -710,6 +798,15 @@ def lambda_handler(event, context):
             latest = _fetch_latest_version(app)
             title_info = _get_title_info(base_url, token, title_id)
             current = title_info.get("currentVersion", "")
+
+            ordering_problem = _pinned_patch_not_latest(title_info)
+            if ordering_problem:
+                logger.warning(f"{app['name']}: {ordering_problem}")
+                inversions += 1
+                results.append({
+                    "app": app["name"], "check": "patch_order",
+                    "status": "order_inverted", "detail": ordering_problem,
+                })
 
             confirmed = current
             if latest == current:
@@ -731,9 +828,10 @@ def lambda_handler(event, context):
                     "from": current, "blocked": latest,
                 })
             else:
-                existing_versions = {p["version"] for p in title_info.get("patches", [])}
+                existing_patches = title_info.get("patches", [])
+                existing_versions = {p["version"] for p in existing_patches}
                 logger.info(f"{app['name']}: updating {current} -> {latest}")
-                _update_title(base_url, token, title_id, latest, app, latest in existing_versions)
+                _update_title(base_url, token, title_id, latest, app, latest in existing_versions, existing_patches)
                 results.append({"app": app["name"], "status": "updated", "from": current, "to": latest})
                 confirmed = latest
 
@@ -752,6 +850,7 @@ def lambda_handler(event, context):
 
     _publish_metric("DownloadUrlCheckFailures", len(download_failures))
     _publish_metric("VersionRegressionBlocked", regressions)
+    _publish_metric("PatchOrderInverted", inversions)
 
     if os.environ.get("JAMF_PRO_URL") and os.environ.get("JAMF_PRO_SECRET_ID"):
         try:
@@ -789,7 +888,7 @@ def lambda_handler(event, context):
         # a failed check would clear a standing alarm with a number nobody measured.
         _publish_metric("MinimumVersionChanged", len(changes))
 
-    if regressions or changes or failures or download_failures:
+    if regressions or inversions or changes or failures or download_failures:
         _publish_failure_alert(
             results, failures, download_failures,
             getattr(context, "aws_request_id", "unknown"),

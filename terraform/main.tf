@@ -396,6 +396,22 @@ resource "aws_cloudwatch_metric_alarm" "version_regression_blocked" {
   # This alarm stays only as the console state signal and dashboard source.
 }
 
+resource "aws_cloudwatch_metric_alarm" "patch_order_inverted" {
+  alarm_name          = "${var.project_name}-patch-order-inverted"
+  alarm_description   = "A title's pinned currentVersion is not its top patch (absoluteOrderId 0), so Jamf ingests the wrong build as 'Latest Version' and the update-available smart group flags up-to-date machines as behind. The sync Lambda's _pinned_patch_not_latest guard emits PatchOrderInverted and emails the affected title and the offending patch (subject: 'patch order inverted'). A new sync cannot cause this - a backfilled build is dated below the pin - so an alarm here usually means a title was reordered by a manual Title Editor edit; fix it by moving the pinned version back to the top of the title's patch order (absoluteOrderId 0)."
+  namespace           = "JamfPatchSync"
+  metric_name         = "PatchOrderInverted"
+  statistic           = "Maximum"
+  period              = 43200
+  evaluation_periods  = 1
+  threshold           = 0
+  comparison_operator = "GreaterThanThreshold"
+  treat_missing_data  = "ignore"
+
+  # No SNS actions: the sync Lambda emails the affected title and offending patch
+  # directly. This alarm stays only as the console state signal and dashboard source.
+}
+
 resource "aws_cloudwatch_metric_alarm" "download_url_failures" {
   alarm_name          = "${var.project_name}-download-url-failures"
   alarm_description   = "An Installomator download URL went dark (e.g. Adobe CC build-path change). The Lambda's _run_download_checks emits DownloadUrlCheckFailures; inspect the Lambda logs for which arch/URL failed."
